@@ -341,6 +341,7 @@ export function FloatingChatCard() {
     let model = '';
     let toolCallsLog: { tool: string; arguments: string; success: boolean; content_preview: string }[] = [];
     let tokens = 0;
+    let metricsJson = '';
 
     try {
       const generator = chatApi.chatStream(history, selectedProvider || undefined);
@@ -395,6 +396,9 @@ export function FloatingChatCard() {
             allCitations = event.citations || [];
             toolCallsLog = event.tool_calls_log || [];
             tokens = event.tokens;
+            if (event.metrics) {
+              metricsJson = JSON.stringify(event.metrics);
+            }
             break;
           case 'error':
             setError(event.message);
@@ -413,6 +417,7 @@ export function FloatingChatCard() {
             citationsJson,
             toolCallsJson: JSON.stringify(toolCallsLog),
             tokensUsed: tokens,
+            metricsJson,
           });
           setMessages(prev => [...prev, assistantMsg]);
         } catch (e) {
@@ -427,6 +432,7 @@ export function FloatingChatCard() {
             citationsJson: JSON.stringify(allCitations),
             toolCallsJson: JSON.stringify(toolCallsLog),
             tokensUsed: tokens,
+            metricsJson,
             createdAt: new Date().toISOString(),
           }]);
           setError('AI 回復已生成但保存失敗（刷新後可能丟失）: ' + (e as Error).message);

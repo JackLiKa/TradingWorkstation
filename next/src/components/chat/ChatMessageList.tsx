@@ -6,15 +6,100 @@
  * 流式輸出時顯示思考動畫 + 工具調用實時狀態。
  */
 
-import { Wrench, Loader2, CheckCircle2, XCircle, ExternalLink, Brain, Sparkles } from 'lucide-react';
+import { Wrench, Loader2, CheckCircle2, XCircle, ExternalLink, Brain, Sparkles, Gauge, Clock, Zap, Database } from 'lucide-react';
 import { cn } from '@/lib/utils';
-import type { ChatMessage as ChatMessageType, Citation } from '@/lib/api/chat';
+import type { ChatMessage as ChatMessageType, Citation, InferenceMetrics } from '@/lib/api/chat';
 
 interface ChatMessageListProps {
   messages: ChatMessageType[];
   streamingContent: string;
   activeToolCalls: { tool: string; status: 'running' | 'done' | 'error' }[];
   thinkingMessage?: string;
+}
+
+/** 解析 metrics JSON */
+function parseMetrics(json: string | null): InferenceMetrics | null {
+  if (!json) return null;
+  try {
+    return JSON.parse(json);
+  } catch {
+    return null;
+  }
+}
+
+/** 渲染推理指标条 */
+function MetricsBar({ metrics }: { metrics: InferenceMetrics }) {
+  const items: { icon: React.ReactNode; label: string; value: string }[] = [];
+
+  if (metrics.ttft_ms != null) {
+    items.push({
+      icon: <Clock className="w-3 h-3" />,
+      label: '首 Token',
+      value: `${metrics.ttft_ms}ms`,
+    });
+  }
+  if (metrics.total_ms != null) {
+    items.push({
+      icon: <Clock className="w-3 h-3" />,
+      label: '总耗时',
+      value: metrics.total_ms >= 1000
+        ? `${(metrics.total_ms / 1000).toFixed(1)}s`
+        : `${metrics.total_ms}ms`,
+    });
+  }
+  if (metrics.cache_hit_rate != null) {
+    items.push({
+      icon: <Database className="w-3 h-3" />,
+      label: 'KV 缓存命中',
+      value: `${metrics.cache_hit_rate}%`,
+    });
+  } else if (metrics.cached_tokens != null) {
+    items.push({
+      icon: <Database className="w-3 h-3" />,
+      label: '缓存 Token',
+      value: `${metrics.cached_tokens}`,
+    });
+  }
+  if (metrics.output_tps != null) {
+    items.push({
+      icon: <Zap className="w-3 h-3" />,
+      label: '输出速率',
+      value: `${metrics.output_tps} tok/s`,
+    });
+  }
+  if (metrics.chars_per_sec != null) {
+    items.push({
+      icon: <Gauge className="w-3 h-3" />,
+      label: '字符速率',
+      value: `${metrics.chars_per_sec} 字/s`,
+    });
+  }
+  if (metrics.prompt_tokens != null || metrics.completion_tokens != null) {
+    const parts: string[] = [];
+    if (metrics.prompt_tokens != null) parts.push(`输入 ${metrics.prompt_tokens}`);
+    if (metrics.completion_tokens != null) parts.push(`输出 ${metrics.completion_tokens}`);
+    items.push({
+      icon: <Gauge className="w-3 h-3" />,
+      label: 'Token 消耗',
+      value: parts.join(' + '),
+    });
+  }
+
+  if (items.length === 0) return null;
+
+  return (
+    <div className="mt-2 pt-2 border-t border-border/50">
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-muted">
+        {items.map((item, i) => (
+          <span key={i} className="inline-flex items-center gap-1">
+            {item.icon}
+            <span className="text-slate-500">{item.label}</span>
+            <span className="text-slate-400 font-mono">{item.value}</span>
+          </span>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 /** 解析 citations JSON */
@@ -363,6 +448,10 @@ export function ChatMessageList({ messages, streamingContent, activeToolCalls, t
                   {renderMarkdown(msg.content)}
                 </div>
                 <CitationsDisplay citations={citations} />
+                {(() => {
+                  const m = parseMetrics(msg.metricsJson);
+                  return m ? <MetricsBar metrics={m} /> : null;
+                })()}
               </div>
             )}
           </div>

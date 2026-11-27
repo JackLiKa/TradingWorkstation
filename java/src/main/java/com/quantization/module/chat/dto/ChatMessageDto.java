@@ -15,5 +15,6 @@ public record ChatMessageDto(
         String citationsJson,
         String toolCallsJson,
         Integer tokensUsed,
+        String metricsJson,
         LocalDateTime createdAt
 ) {}

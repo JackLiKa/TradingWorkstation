@@ -62,6 +62,9 @@ public class ChatMessageEntity {
     /** 本次消息消耗的 token 数 */
     @Column(name = "tokens_used")
     private Integer tokensUsed;
+    /** 推理指标 JSON（首 token 时间、KV 缓存命中率、吞吐量、输出速率等） */
+    @Column(name = "metrics_json", columnDefinition = "TEXT")
+    private String metricsJson;
 
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;

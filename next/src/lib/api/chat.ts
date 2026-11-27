@@ -24,7 +24,20 @@ export interface ChatMessage {
   citationsJson: string | null;
   toolCallsJson: string | null;
   tokensUsed: number | null;
+  metricsJson: string | null;
   createdAt: string;
+}
+
+/** 推理指标 — 首 token 时间 / KV 缓存命中率 / 吞吐量 / 输出速率 / token 消耗 */
+export interface InferenceMetrics {
+  ttft_ms: number | null;
+  total_ms: number | null;
+  prompt_tokens: number | null;
+  completion_tokens: number | null;
+  cached_tokens: number | null;
+  cache_hit_rate: number | null;
+  output_tps: number | null;
+  chars_per_sec: number | null;
 }
 
 export interface ChatProvider {
@@ -102,6 +115,7 @@ export interface SSEDone {
   citations: Citation[];
   tool_calls_log: ToolCallLog[];
   tokens: number;
+  metrics?: InferenceMetrics;
 }
 
 export interface SSEError {
@@ -156,6 +170,7 @@ export const chatApi = {
       citationsJson: string;
       toolCallsJson: string;
       tokensUsed: number;
+      metricsJson?: string;
     }
   ) => apiPost<ChatMessage>(`/chat/conversations/${conversationId}/reply`, data),
 

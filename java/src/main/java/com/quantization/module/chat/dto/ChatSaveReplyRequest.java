@@ -9,5 +9,6 @@ public record ChatSaveReplyRequest(
         String modelName,
         String citationsJson,
         String toolCallsJson,
-        Integer tokensUsed
+        Integer tokensUsed,
+        String metricsJson
 ) {}

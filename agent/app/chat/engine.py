@@ -248,6 +248,12 @@ class ChatEngine:
         all_citations: list[dict[str, Any]] = []
         all_tool_logs: list[dict[str, Any]] = []
 
+        # 跨輪次累積的推理指標（多輪工具調用時匯總）
+        request_start = time.perf_counter()
+        total_prompt_tokens = 0
+        total_cached_tokens = 0
+        cache_supported = False
+
         openai_messages = self._build_messages(messages)
         tools = registry.to_openai_tools()
 
@@ -270,6 +276,12 @@ class ChatEngine:
                         yield json.dumps({"type": "content", "text": payload}, ensure_ascii=False)
                     else:
                         response = payload
+                        _m = (response or {}).get("metrics") or {}
+                        if _m.get("prompt_tokens"):
+                            total_prompt_tokens += _m["prompt_tokens"]
+                        if _m.get("cached_tokens") is not None:
+                            cache_supported = True
+                            total_cached_tokens += _m["cached_tokens"]
                 if response is None:
                     raise RuntimeError("LLM 未返回有效響應")
             except Exception as e:
@@ -326,6 +338,13 @@ class ChatEngine:
             else:
                 # 內容已在流式調用中逐塊推送給前端，此處直接發送完成事件
                 logger.info(f"[聊天] {_trace}對話完成 (provider={tool_provider}, tokens={response.get('tokens', 0)}, tools={len(all_tool_logs)})")
+                done_metrics = dict(response.get("metrics") or {})
+                done_metrics["total_ms"] = round((time.perf_counter() - request_start) * 1000, 1)
+                if total_prompt_tokens:
+                    done_metrics["prompt_tokens"] = total_prompt_tokens
+                if cache_supported and total_prompt_tokens:
+                    done_metrics["cached_tokens"] = total_cached_tokens
+                    done_metrics["cache_hit_rate"] = round(total_cached_tokens / total_prompt_tokens * 100, 1)
                 yield json.dumps({
                     "type": "done",
                     "provider": tool_provider,
@@ -333,6 +352,7 @@ class ChatEngine:
                     "citations": self._compress_citations(all_citations),
                     "tool_calls_log": all_tool_logs,
                     "tokens": response.get("tokens", 0),
+                    "metrics": done_metrics,
                 }, ensure_ascii=False)
                 return
 
@@ -364,6 +384,16 @@ class ChatEngine:
             "citations": self._compress_citations(all_citations),
             "tool_calls_log": all_tool_logs,
             "tokens": 0,
+            "metrics": {
+                "ttft_ms": None,
+                "total_ms": round((time.perf_counter() - request_start) * 1000, 1),
+                "prompt_tokens": total_prompt_tokens or None,
+                "completion_tokens": None,
+                "cached_tokens": total_cached_tokens if cache_supported else None,
+                "cache_hit_rate": round(total_cached_tokens / total_prompt_tokens * 100, 1) if cache_supported and total_prompt_tokens else None,
+                "output_tps": None,
+                "chars_per_sec": None,
+            },
         }, ensure_ascii=False)
 
     async def _final_summary_via_llm_client(
@@ -570,6 +600,20 @@ class ChatEngine:
             content_parts: list[str] = []
             tool_calls_acc: dict[int, dict[str, Any]] = {}
             tokens = 0
+            # 推理指標採集 — 首 token 時間 / KV 緩存命中 / 吞吐量 / 輸出速率
+            metrics: dict[str, Any] = {
+                "ttft_ms": None,
+                "total_ms": None,
+                "prompt_tokens": None,
+                "completion_tokens": None,
+                "cached_tokens": None,
+                "cache_hit_rate": None,
+                "output_tps": None,
+                "chars_per_sec": None,
+            }
+            t_start = time.perf_counter()
+            t_first_token: float | None = None
+            char_count = 0
             async with httpx.AsyncClient(timeout=timeout) as client:
                 async with client.stream("POST", url, headers=headers, json=request_body) as resp:
                     resp.raise_for_status()
@@ -587,13 +631,24 @@ class ChatEngine:
                         usage = chunk.get("usage") or {}
                         if usage.get("total_tokens"):
                             tokens = usage["total_tokens"]
+                        if usage:
+                            metrics["prompt_tokens"] = usage.get("prompt_tokens")
+                            metrics["completion_tokens"] = usage.get("completion_tokens")
+                            cached = usage.get("prompt_cache_hit_tokens")
+                            if cached is None:
+                                details = usage.get("prompt_tokens_details") or {}
+                                cached = details.get("cached_tokens") if isinstance(details, dict) else None
+                            metrics["cached_tokens"] = cached
                         choices = chunk.get("choices") or []
                         if not choices:
                             continue
                         delta = choices[0].get("delta") or {}
                         text = delta.get("content")
                         if text:
+                            if t_first_token is None:
+                                t_first_token = time.perf_counter()
                             content_parts.append(text)
+                            char_count += len(text)
                             yield ("content", text)
                         for tc in delta.get("tool_calls") or []:
                             idx = tc.get("index", 0)
@@ -608,16 +663,26 @@ class ChatEngine:
                                 acc["function"]["name"] += fn["name"]
                             if fn.get("arguments"):
                                 acc["function"]["arguments"] += fn["arguments"]
+            t_end = time.perf_counter()
+            metrics["ttft_ms"] = round((t_first_token - t_start) * 1000, 1) if t_first_token is not None else None
+            metrics["total_ms"] = round((t_end - t_start) * 1000, 1)
+            gen_seconds = (t_end - t_first_token) if t_first_token is not None else 0
+            if metrics["completion_tokens"] and gen_seconds > 0:
+                metrics["output_tps"] = round(metrics["completion_tokens"] / gen_seconds, 1)
+            if char_count and gen_seconds > 0:
+                metrics["chars_per_sec"] = round(char_count / gen_seconds, 1)
+            if metrics["cached_tokens"] is not None and metrics["prompt_tokens"]:
+                metrics["cache_hit_rate"] = round(metrics["cached_tokens"] / metrics["prompt_tokens"] * 100, 1)
             content = "".join(content_parts).strip()
             if tool_calls_acc:
                 tool_calls = [tool_calls_acc[i] for i in sorted(tool_calls_acc)]
                 message = {"role": "assistant", "content": content, "tool_calls": tool_calls}
-                yield ("response", {"content": "", "tool_calls": tool_calls, "message": message, "tokens": tokens})
+                yield ("response", {"content": "", "tool_calls": tool_calls, "message": message, "tokens": tokens, "metrics": metrics})
             else:
                 if not content:
                     raise RuntimeError(f"{info.display_name} 返回空字符串")
                 message = {"role": "assistant", "content": content}
-                yield ("response", {"content": content, "tool_calls": None, "message": message, "tokens": tokens})
+                yield ("response", {"content": content, "tool_calls": None, "message": message, "tokens": tokens, "metrics": metrics})
 
         try:
             async for item in _do_stream(True):

@@ -93,6 +93,7 @@ public class ChatService {
         entity.setCitationsJson(request.citationsJson());
         entity.setToolCallsJson(request.toolCallsJson());
         entity.setTokensUsed(request.tokensUsed());
+        entity.setMetricsJson(request.metricsJson());
         entity.setCreatedAt(LocalDateTime.now());
         entity = messageRepo.save(entity);
 
@@ -142,6 +143,6 @@ public class ChatService {
     private ChatMessageDto toMessageDto(ChatMessageEntity e) {
         return new ChatMessageDto(e.getId(), e.getConversationId(), e.getRole(), e.getContent(),
                 e.getProvider(), e.getModelName(), e.getCitationsJson(), e.getToolCallsJson(),
-                e.getTokensUsed(), e.getCreatedAt());
+                e.getTokensUsed(), e.getMetricsJson(), e.getCreatedAt());
     }
 }
